@@ -1,0 +1,126 @@
+# Lenscord
+
+Mit Lenscord wird ein iPhone, iPad oder Android-Gerät per USB zur Windows-Webcam.
+Es gibt keine künstlichen Grenzen: Jede Auflösung und Bildrate, die Kamera und
+Hardware-Encoder des Geräts schaffen (z. B. **3840 × 2160 @ 60 fps**), kann gewählt werden
+und erscheint in Windows als echte Kamera („Lenscord Kamera“) für Zoom, Teams, OBS,
+Discord, die Windows-Kamera-App usw.
+
+## Aufbau
+
+```
+ Gerät (iOS / Android)                         Windows-PC
+ ┌──────────────────────────┐   USB    ┌───────────────────────────────────────────────┐
+ │ Kamera ─► HW-Encoder     │ ───────► │ Lenscord.exe                                  │
+ │ (H.264/HEVC, 4K60)       │ usbmuxd  │  ├ Geräteerkennung (usbmuxd / adb)            │
+ │ TCP 127.0.0.1:47800      │ / adb    │  ├ HW-Decoder (Media Foundation + D3D11)      │
+ └──────────────────────────┘          │  ├ Vorschau (GPU) + Oberfläche (Dear ImGui)   │
+                                        │  └ Shared Memory ─┐                           │
+                                        │                   ▼                           │
+                                        │ LenscordVCam.dll (im Windows-Frame-Server)    │
+                                        │  └ virtuelle Kamera via MFCreateVirtualCamera │
+                                        └───────────────────────────────────────────────┘
+```
+
+| Ordner     | Inhalt |
+|------------|--------|
+| `app/`     | Windows-App in C++ (Oberfläche, USB-Transport, Decoder, Vorschau) |
+| `vcam/`    | Virtuelle Kamera: Media-Foundation-Quelle (COM-DLL) |
+| `common/`  | Gemeinsame Definitionen (Protokoll, Shared-Memory-Layout) |
+| `ios/`     | iOS/iPadOS-App (Swift, AVFoundation + VideoToolbox) |
+| `android/` | Android-App (Kotlin, Camera2 + MediaCodec) |
+| `tools/`   | Gerätesimulator zum Testen ohne Handy |
+| `docs/`    | Protokollbeschreibung |
+
+## Voraussetzungen (PC)
+
+- **Windows 11** (virtuelle Kameras per `MFCreateVirtualCamera` gibt es erst ab Windows 11)
+- Visual Studio 2022+ oder Build Tools mit „Desktopentwicklung mit C++“ und Windows-11-SDK
+- Für iPhone/iPad: App **„Apple Devices“** aus dem Microsoft Store (oder iTunes). Sie liefert den USB-Dienst.
+- Für Android: **Android Platform-Tools** (adb). Liegt `adb.exe` im PATH, im Android-SDK
+  oder neben `Lenscord.exe` (auch in `platform-tools\`), wird es automatisch gefunden.
+- Optional für HEVC: „HEVC-Videoerweiterungen“ aus dem Microsoft Store
+
+## Windows-App bauen
+
+```bat
+build.bat
+```
+
+Das Ergebnis liegt in `build\bin\`: `Lenscord.exe`, `LenscordVCam.dll` und
+`LenscordFakeDevice.exe` (Testwerkzeug). Dear ImGui und nlohmann/json lädt CMake beim
+ersten Build automatisch herunter.
+
+### Kameratreiber installieren (einmalig)
+
+Starte `Lenscord.exe` und klicke rechts auf **„Kameratreiber installieren“**. Das braucht
+Administratorrechte. Die DLL wird nach `C:\Program Files\Lenscord\` kopiert und
+registriert, weil der Windows-Kameradienst Dateien im Benutzerordner nicht lesen darf.
+
+Alternativ per Kommandozeile mit Admin-Rechten: `Lenscord.exe --install` bzw. `--uninstall`.
+
+Passt der installierte Treiber nicht zur App (z. B. nach einem Neubau der DLL), zeigt Lenscord
+**„Kameratreiber aktualisieren“** an. Ein Klick genügt.
+
+## Apps auf das Gerät bringen (ohne Mac)
+
+Der Workflow `.github/workflows/build.yml` baut alles in der Cloud:
+
+1. Projekt in ein GitHub-Repository pushen. Für öffentliche Repos sind die macOS-Runner kostenlos.
+2. Unter **Actions → Build** den Lauf öffnen und die Artefakte herunterladen:
+   - `Lenscord-iOS` → `Lenscord.ipa`
+   - `Lenscord-Android` → `app-debug.apk`
+
+**iPhone / iPad:** Installiere [Sideloadly](https://sideloadly.io) unter Windows, schließe
+das Gerät an, ziehe `Lenscord.ipa` hinein und melde dich mit deiner Apple-ID an.
+Danach auf dem Gerät unter *Einstellungen → Allgemein → VPN & Geräteverwaltung* dem
+Entwickler vertrauen. Ab iOS 16 muss außerdem der *Entwicklermodus* aktiv sein
+(*Einstellungen → Datenschutz & Sicherheit*).
+Mit einer kostenlosen Apple-ID läuft die Signatur nach **7 Tagen** ab. Dann einfach erneut
+mit Sideloadly installieren. Mit einem bezahlten Entwicklerkonto gilt sie 1 Jahr.
+
+**Android:** *Entwickleroptionen → USB-Debugging* einschalten, dann
+`adb install app-debug.apk` ausführen oder die APK auf das Gerät kopieren und öffnen.
+
+## Benutzung
+
+1. Gerät per USB anschließen, die **Lenscord-App auf dem Gerät öffnen** und im Vordergrund lassen.
+   iOS und Android erlauben keinen Kamerazugriff im Hintergrund.
+2. `Lenscord.exe` starten. Das Gerät erscheint links und die Übertragung startet automatisch.
+3. Rechts Kamera, Auflösung, Bildrate, Codec und Bitrate wählen.
+   **„Maximale Qualität“** wählt die stärkste Kombination, z. B. 4K mit 60 fps.
+4. In Zoom/Teams/OBS/… die Kamera **„Lenscord Kamera“** auswählen.
+
+Optionen:
+
+- **Horizontal spiegeln:** gilt für Vorschau und virtuelle Kamera.
+- **Format der App übernehmen:** Fordert z. B. Teams 1080p30 an, wird das Gerät
+  automatisch darauf umgestellt. Sonst liefert das Gerät die gewählte Qualität, und der
+  Treiber skaliert auf das angeforderte Format (Seitenverhältnis bleibt erhalten, Ränder
+  werden beschnitten).
+- **Hardware-Decoding (GPU):** Standard. Fällt bei Problemen automatisch auf die CPU zurück.
+
+Die virtuelle Kamera bietet die Modi des Geräts und gängige Formate (bis 4K60) an.
+Ist kein Gerät verbunden, zeigt sie ein dunkles „Kein Signal“-Bild.
+
+## Testen ohne Handy
+
+```bat
+build\bin\LenscordFakeDevice.exe
+set LENSCORD_DIRECT=1
+build\bin\Lenscord.exe
+```
+
+Der Simulator verhält sich wie die Geräte-App und sendet ein bewegtes Testbild.
+Er kodiert in Software, daher erreicht er in 4K nicht ganz 60 fps.
+
+## Fehlerbehebung
+
+| Problem | Lösung |
+|---------|--------|
+| „Apple-Gerätedienst fehlt“ | App „Apple Devices“ installieren, Gerät entsperren und „Vertrauen“ bestätigen |
+| iPad erkannt, aber „Lenscord-App öffnen“ | App auf dem Gerät starten. Läuft sie, das Kabel neu einstecken |
+| Android „USB-Debugging erlauben“ | Dialog auf dem Handy bestätigen („Immer erlauben“) |
+| „adb nicht gefunden“ | Platform-Tools installieren oder `adb.exe` neben `Lenscord.exe` legen |
+| Kamera fehlt in Zoom/Teams | Kameratreiber installieren, Lenscord geöffnet lassen und die Videokonferenz-App neu starten |
+| Ruckeln bei 4K60 | Bitrate senken, USB-3-Kabel/-Port nutzen oder HEVC wählen |

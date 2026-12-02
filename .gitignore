@@ -1,0 +1,15 @@
+build/
+out/
+.vs/
+*.user
+
+ios/*.xcodeproj
+ios/build/
+ios/Payload/
+ios/*.ipa
+
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/

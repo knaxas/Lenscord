@@ -78,6 +78,11 @@ bool VcamHost::IsCurrent() {
            fs::last_write_time(shipped, ec) == fs::last_write_time(expected, ec);
 }
 
+bool VcamHost::ManagedBySetup() {
+    std::error_code ec;
+    return fs::equivalent(ExeDir(), InstallDir(), ec);
+}
+
 int VcamHost::InstallFromCommandLine(bool install) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const fs::path dir = InstallDir();
@@ -89,13 +94,15 @@ int VcamHost::InstallFromCommandLine(bool install) {
         const fs::path source = ExeDir() / L"LenscordVCam.dll";
         if (!fs::exists(source, ec)) return 2;
         fs::create_directories(dir, ec);
-        if (fs::exists(target, ec)) {
-            fs::path old = target;
-            old += L".old-" + std::to_wstring(GetTickCount64());
-            if (MoveFileExW(target.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING))
-                MoveFileExW(old.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+        if (!fs::equivalent(source, target, ec)) {
+            if (fs::exists(target, ec)) {
+                fs::path old = target;
+                old += L".old-" + std::to_wstring(GetTickCount64());
+                if (MoveFileExW(target.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING))
+                    MoveFileExW(old.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+            }
+            if (!CopyFileW(source.c_str(), target.c_str(), FALSE)) return 3;
         }
-        if (!CopyFileW(source.c_str(), target.c_str(), FALSE)) return 3;
         const fs::path legacy = dir.parent_path() / L"CamoCopy";
         for (const wchar_t* name : {L"CamoCopyVCam.dll"}) {
             const fs::path file = legacy / name;

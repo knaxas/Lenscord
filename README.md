@@ -6,6 +6,14 @@ Hardware-Encoder des Geräts schaffen (z. B. **3840 × 2160 @ 60 fps**), kann ge
 und erscheint in Windows als echte Kamera („Lenscord Kamera“) für Zoom, Teams, OBS,
 Discord, die Windows-Kamera-App usw.
 
+## Installation
+
+Alle Downloads gibt es auf der **Releases**-Seite des Repositorys:
+
+- **Windows 11:** `Lenscord-Setup-x.y.z.exe` herunterladen und starten. Der Installer richtet App und virtuelle Kamera in einem Schritt ein.
+- **Android:** `Lenscord-x.y.z-Android.apk` auf dem Handy öffnen und installieren.
+- **iPhone / iPad:** `Lenscord-x.y.z-iOS.ipa` mit Sideloadly installieren (siehe unten).
+
 ## Aufbau
 
 ```
@@ -62,26 +70,51 @@ Alternativ per Kommandozeile mit Admin-Rechten: `Lenscord.exe --install` bzw. `-
 Passt der installierte Treiber nicht zur App (z. B. nach einem Neubau der DLL), zeigt Lenscord
 **„Kameratreiber aktualisieren“** an. Ein Klick genügt.
 
-## Apps auf das Gerät bringen (ohne Mac)
+## Neue Version veröffentlichen
 
-Der Workflow `.github/workflows/build.yml` baut alles in der Cloud:
+Der Workflow `.github/workflows/build.yml` baut bei jedem Push alles in der Cloud.
+Die Dateien liegen dann unter **Actions → Build → Artifacts**.
+Ein öffentliches Release mit Installer entsteht, sobald ein **Versions-Tag** gepusht wird:
 
-1. Projekt in ein GitHub-Repository pushen. Für öffentliche Repos sind die macOS-Runner kostenlos.
-2. Unter **Actions → Build** den Lauf öffnen und die Artefakte herunterladen:
-   - `Lenscord-iOS` → `Lenscord.ipa`
-   - `Lenscord-Android` → `app-debug.apk`
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
 
-**iPhone / iPad:** Installiere [Sideloadly](https://sideloadly.io) unter Windows, schließe
-das Gerät an, ziehe `Lenscord.ipa` hinein und melde dich mit deiner Apple-ID an.
-Danach auf dem Gerät unter *Einstellungen → Allgemein → VPN & Geräteverwaltung* dem
-Entwickler vertrauen. Ab iOS 16 muss außerdem der *Entwicklermodus* aktiv sein
-(*Einstellungen → Datenschutz & Sicherheit*).
+GitHub baut daraufhin alle Plattformen und legt unter **Releases** eine neue Version an mit:
+
+| Datei | Inhalt |
+|---|---|
+| `Lenscord-Setup-1.0.0.exe` | Windows-Installer inkl. Kameratreiber, Startmenü-Eintrag und Deinstallation |
+| `Lenscord-1.0.0-Windows-portable.zip` | Windows ohne Installation |
+| `Lenscord-1.0.0-Android.apk` | Android-App |
+| `Lenscord-1.0.0-iOS.ipa` | iOS-App (Installation per Sideloadly) |
+| `SHA256SUMS.txt` | Prüfsummen aller Dateien |
+
+Zusätzlich erhält jede Datei einen **Herkunftsnachweis** (GitHub Artifact Attestation).
+Damit lässt sich belegen, dass sie aus genau diesem Quellcode gebaut wurde.
+Tags mit Bindestrich (z. B. `v1.1.0-beta1`) werden als Vorabversion markiert.
+
+### Android-Signaturschlüssel (einmalig)
+
+Android installiert Updates nur, wenn jede Version mit **demselben Schlüssel** signiert ist.
+Den Schlüssel bekommt GitHub über vier Repository-Secrets
+(*Settings → Secrets and variables → Actions → New repository secret*):
+
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
+
+Fehlen sie, baut GitHub trotzdem, verwendet aber jedes Mal einen anderen Wegwerf-Schlüssel.
+Die Schlüsseldatei gehört **nie** ins Repository und muss sicher aufbewahrt werden:
+Geht sie verloren, kann die App nie wieder aktualisiert werden.
+
+### iPhone / iPad installieren
+
+Installiere [Sideloadly](https://sideloadly.io) unter Windows, schließe das Gerät an, ziehe
+die `.ipa` hinein und melde dich mit deiner Apple-ID an. Danach auf dem Gerät unter
+*Einstellungen → Allgemein → VPN & Geräteverwaltung* dem Entwickler vertrauen. Ab iOS 16
+muss außerdem der *Entwicklermodus* aktiv sein (*Einstellungen → Datenschutz & Sicherheit*).
 Mit einer kostenlosen Apple-ID läuft die Signatur nach **7 Tagen** ab. Dann einfach erneut
-mit Sideloadly installieren. Mit einem bezahlten Entwicklerkonto gilt sie 1 Jahr.
-
-**Android:** *Entwickleroptionen → USB-Debugging* einschalten, dann
-`adb install app-debug.apk` ausführen oder die APK auf das Gerät kopieren und öffnen.
-
+mit Sideloadly installieren.
 ## Benutzung
 
 1. Gerät per USB anschließen, die **Lenscord-App auf dem Gerät öffnen** und im Vordergrund lassen.
@@ -124,3 +157,7 @@ Er kodiert in Software, daher erreicht er in 4K nicht ganz 60 fps.
 | „adb nicht gefunden“ | Platform-Tools installieren oder `adb.exe` neben `Lenscord.exe` legen |
 | Kamera fehlt in Zoom/Teams | Kameratreiber installieren, Lenscord geöffnet lassen und die Videokonferenz-App neu starten |
 | Ruckeln bei 4K60 | Bitrate senken, USB-3-Kabel/-Port nutzen oder HEVC wählen |
+
+## Lizenz
+
+Lenscord steht unter der [MIT-Lizenz](LICENSE). Verwendete Bibliotheken: siehe [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

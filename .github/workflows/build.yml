@@ -2,30 +2,58 @@ name: Build
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION_SCRIPT: |
+    if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF#refs/tags/v}"; else V="0.0.${GITHUB_RUN_NUMBER}"; fi
+    echo "VERSION=$V" >> "$GITHUB_ENV"
+    echo "VERSION_NUM=$(echo "$V" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')" >> "$GITHUB_ENV"
 
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        shell: bash
+        run: eval "$VERSION_SCRIPT"
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLENSCORD_VERSION="$env:VERSION"
+          cmake --build build --target Lenscord LenscordVCam
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DVersionNum=$env:VERSION_NUM" installer\lenscord.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item "installer\Output\Lenscord-Setup-$env:VERSION.exe" dist\
+          Compress-Archive -Path build\bin\Lenscord.exe, build\bin\LenscordVCam.dll, LICENSE, THIRD_PARTY_NOTICES.md `
+            -DestinationPath "dist\Lenscord-$env:VERSION-Windows-portable.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: Lenscord-Windows
-          path: |
-            build/bin/Lenscord.exe
-            build/bin/LenscordVCam.dll
+          path: dist/*
 
   ios:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        run: eval "$VERSION_SCRIPT"
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Build unsigned IPA
@@ -33,19 +61,22 @@ jobs:
         run: |
           xcodegen generate
           xcodebuild -project Lenscord.xcodeproj -target Lenscord -configuration Release -sdk iphoneos \
-            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
-          mkdir -p Payload
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$VERSION_NUM" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
+          mkdir -p Payload ../dist
           cp -R build/Release-iphoneos/Lenscord.app Payload/
-          zip -qr Lenscord.ipa Payload
+          zip -qr "../dist/Lenscord-$VERSION-iOS.ipa" Payload
       - uses: actions/upload-artifact@v4
         with:
           name: Lenscord-iOS
-          path: ios/Lenscord.ipa
+          path: dist/*
 
   android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        run: eval "$VERSION_SCRIPT"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -53,9 +84,63 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Kein ANDROID_KEYSTORE_BASE64-Secret: APK wird mit einem Wegwerf-Schlüssel signiert, Updates überschreiben dann keine ältere Version."
+          fi
       - name: Build APK
-        run: gradle -p android assembleDebug --no-daemon
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle -p android assembleRelease --no-daemon \
+            -PlenscordVersion="$VERSION_NUM" -PlenscordBuild="$GITHUB_RUN_NUMBER"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/Lenscord-$VERSION-Android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: Lenscord-Android
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, ios, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: eval "$VERSION_SCRIPT"
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
+      - name: Release notes
+        run: |
+          sed -e "s|{{VERSION}}|$VERSION|g" -e "s|{{REPO}}|$GITHUB_REPOSITORY|g" .github/release-notes.md > "$RUNNER_TEMP/notes.md"
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Lenscord ${{ env.VERSION }}
+          body_path: ${{ runner.temp }}/notes.md
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: dist/*

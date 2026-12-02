@@ -13,3 +13,9 @@ android/build/
 android/app/build/
 android/local.properties
 android/.idea/
+
+installer/Output/
+dist/
+*.keystore
+*.jks
+

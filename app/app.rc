@@ -1,8 +1,11 @@
 #include <winver.h>
+#include "version.h"
+
+1 ICON "lenscord.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION LENSCORD_VERSION_MAJOR,LENSCORD_VERSION_MINOR,LENSCORD_VERSION_PATCH,0
+PRODUCTVERSION LENSCORD_VERSION_MAJOR,LENSCORD_VERSION_MINOR,LENSCORD_VERSION_PATCH,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -10,10 +13,12 @@ BEGIN
     BEGIN
         BLOCK "040704B0"
         BEGIN
+            VALUE "CompanyName", "Lenscord"
             VALUE "FileDescription", "Lenscord - Smartphone als Webcam"
-            VALUE "FileVersion", "1.0.0"
+            VALUE "FileVersion", LENSCORD_VERSION
+            VALUE "LegalCopyright", "Copyright (c) 2026 The Lenscord Authors (MIT License)"
             VALUE "ProductName", "Lenscord"
-            VALUE "ProductVersion", "1.0.0"
+            VALUE "ProductVersion", LENSCORD_VERSION
             VALUE "OriginalFilename", "Lenscord.exe"
         END
     END

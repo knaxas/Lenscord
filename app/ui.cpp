@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "app.h"
+#include "version.h"
 
 namespace lenscord {
 namespace {
@@ -677,7 +678,7 @@ void App::DrawVirtualCameraSettings() {
     }
     if (SmallCheckbox("Bei Verbindung automatisch starten", &settings_.autoStart)) settings_.Save();
 
-    if (driverInstalled_) {
+    if (driverInstalled_ && !VcamHost::ManagedBySetup()) {
         ImGui::Spacing();
         ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
@@ -708,6 +709,11 @@ void App::DrawStatusBar() {
         Dot(kMuted, 3.5f * dpi_);
         ImGui::TextColored(kMuted, active.empty() ? "Bereit" : "Warte auf Videodaten...");
     }
+    const char* version = "Lenscord " LENSCORD_VERSION;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(vp->WorkSize.x - 16 * dpi_ - ImGui::CalcTextSize(version).x);
+    ImGui::TextColored(Hex(0x5C6474), "%s", version);
     ImGui::PopFont();
 }
 

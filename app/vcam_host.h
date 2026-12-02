@@ -30,6 +30,7 @@ public:
 
     static bool IsInstalled();
     static bool IsCurrent();
+    static bool ManagedBySetup();  // running from the installed location
     static bool IsSupported();
     static int InstallFromCommandLine(bool install);
     static bool LaunchElevatedInstaller(bool install);

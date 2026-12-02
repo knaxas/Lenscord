@@ -11,6 +11,15 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 add_compile_options(/W3 /utf-8 /MP)
 
+set(LENSCORD_VERSION "1.0.0" CACHE STRING "Lenscord version (x.y.z, optional suffix)")
+if(NOT LENSCORD_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+    message(FATAL_ERROR "LENSCORD_VERSION must start with x.y.z, got '${LENSCORD_VERSION}'")
+endif()
+set(LENSCORD_VERSION_MAJOR ${CMAKE_MATCH_1})
+set(LENSCORD_VERSION_MINOR ${CMAKE_MATCH_2})
+set(LENSCORD_VERSION_PATCH ${CMAKE_MATCH_3})
+configure_file(app/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
+
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
@@ -66,7 +75,7 @@ add_executable(Lenscord WIN32
     app/settings.cpp
     app/app.manifest
     app/app.rc)
-target_include_directories(Lenscord PRIVATE app common)
+target_include_directories(Lenscord PRIVATE app common ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(Lenscord PRIVATE
     imgui nlohmann_json::nlohmann_json
     d3d11 dxgi d3dcompiler dwmapi

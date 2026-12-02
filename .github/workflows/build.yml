@@ -100,8 +100,13 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle -p android assembleRelease --no-daemon \
-            -PlenscordVersion="$VERSION_NUM" -PlenscordBuild="$GITHUB_RUN_NUMBER"
+          for attempt in 1 2 3; do
+            gradle -p android assembleRelease --no-daemon \
+              -PlenscordVersion="$VERSION_NUM" -PlenscordBuild="$GITHUB_RUN_NUMBER" && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "::warning::Build fehlgeschlagen (Versuch $attempt), neuer Versuch in 60 s"
+            sleep 60
+          done
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/Lenscord-$VERSION-Android.apk"
       - uses: actions/upload-artifact@v4

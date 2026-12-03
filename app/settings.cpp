@@ -43,6 +43,20 @@ void Settings::Load() {
             devices[key] = s;
         }
     }
+    if (j.contains("plugins") && j["plugins"].is_object()) {
+        for (auto& [id, p] : j["plugins"].items()) {
+            if (!p.is_object()) continue;
+            PluginSettings s;
+            s.enabled = p.value("enabled", false);
+            if (p.contains("params") && p["params"].is_object())
+                for (auto& [pid, v] : p["params"].items())
+                    if (v.is_number()) s.params[pid] = v.get<float>();
+            if (p.contains("texts") && p["texts"].is_object())
+                for (auto& [tid, v] : p["texts"].items())
+                    if (v.is_string()) s.texts[tid] = v.get<std::string>();
+            plugins[id] = s;
+        }
+    }
 }
 
 void Settings::Save() const {
@@ -56,6 +70,14 @@ void Settings::Save() const {
         j["devices"][key] = {{"cameraId", s.cameraId}, {"width", s.width},       {"height", s.height},
                              {"fps", s.fps},           {"codec", s.codec},       {"autoBitrate", s.autoBitrate},
                              {"bitrateMbps", s.bitrateMbps}};
+    }
+    j["plugins"] = nlohmann::json::object();
+    for (auto& [id, p] : plugins) {
+        nlohmann::json params = nlohmann::json::object();
+        for (auto& [pid, v] : p.params) params[pid] = v;
+        nlohmann::json texts = nlohmann::json::object();
+        for (auto& [tid, v] : p.texts) texts[tid] = v;
+        j["plugins"][id] = {{"enabled", p.enabled}, {"params", params}, {"texts", texts}};
     }
     auto path = SettingsPath();
     std::error_code ec;

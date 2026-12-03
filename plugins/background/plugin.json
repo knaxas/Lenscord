@@ -1,0 +1,9 @@
+{
+  "id": "background",
+  "name": "Hintergrund",
+  "version": "1.2.0",
+  "author": "Lenscord",
+  "description": "Ersetzt deinen Hintergrund durch ein Bild, ein Video oder deinen Bildschirm (für Präsentationen) oder zeichnet ihn weich, wie bei Zoom. Die Person wird per KI ausgeschnitten, komplett lokal auf deinem PC.",
+  "library": "background.dll",
+  "apiVersion": 2
+}

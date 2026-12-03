@@ -9,6 +9,7 @@
 
 #include "device_manager.h"
 #include "pipeline.h"
+#include "plugin_manager.h"
 #include "preview.h"
 #include "settings.h"
 #include "vcam_host.h"
@@ -33,6 +34,9 @@ private:
     void UpdateVcamFormats();
     void FollowConsumerFormat();
     const DeviceInfo* FindDevice(const std::string& key) const;
+    const PluginView* FindSourcePlugin(const std::string& key) const;
+    static bool IsPluginKey(const std::string& key) { return key.rfind("plugin:", 0) == 0; }
+    void StartPluginSource(const std::string& key);
     std::string ActiveKey();
     void SetActiveKey(const std::string& key);
     void Post(std::function<void()> fn);
@@ -46,10 +50,24 @@ private:
     void DrawStreamSettings(const DeviceInfo& dev);
     void DrawVirtualCameraSettings();
     void DrawStatusBar();
+    void DrawTabs(float top, float headerH);
+    void DrawPluginList();
+    void DrawPluginSettings();
+    void DrawSourcePluginSettings(const PluginView& p);
+    void DrawLink(const std::string& label, const std::string& link);
+    void DrawPluginCard(const PluginView& p, const std::string& active);
+
+    enum class Page { Camera, Plugins };
+    Page page_ = Page::Camera;
 
     Settings settings_;
     VcamHost vcam_;
+    PluginManager plugins_;
     Pipeline pipeline_{vcam_};
+    std::vector<PluginView> pluginSnapshot_;
+    std::string selectedPlugin_;
+    std::string pluginMessage_;
+    bool pluginMessageError_ = false;
     DeviceManager devices_;
     Preview preview_;
     Nv12Frame previewFrame_;

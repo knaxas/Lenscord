@@ -1,0 +1,9 @@
+{
+  "id": "grayscale",
+  "name": "Schwarzweiß",
+  "version": "1.0.0",
+  "author": "Dein Name",
+  "description": "Beispiel-Plugin: entfernt die Farben aus dem Kamerabild.",
+  "library": "grayscale.dll",
+  "apiVersion": 2
+}

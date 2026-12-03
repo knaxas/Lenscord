@@ -73,15 +73,73 @@ add_executable(Lenscord WIN32
     app/preview.cpp
     app/settings.h
     app/settings.cpp
+    app/plugin_manager.h
+    app/plugin_manager.cpp
     app/app.manifest
     app/app.rc)
-target_include_directories(Lenscord PRIVATE app common ${CMAKE_BINARY_DIR}/generated)
+target_include_directories(Lenscord PRIVATE app common sdk ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(Lenscord PRIVATE
     imgui nlohmann_json::nlohmann_json
     d3d11 dxgi d3dcompiler dwmapi
     mfplat mf mfuuid mfsensorgroup
-    ws2_32 ole32 shell32 advapi32 user32 strmiids)
+    ws2_32 ole32 shell32 advapi32 user32 strmiids windowscodecs)
 add_dependencies(Lenscord LenscordVCam)
+
+FetchContent_Declare(onnxruntime
+    URL https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg
+    URL_HASH SHA256=57E9F11B73437BEF7A309496135D4C1F96B1A8E9DDBA60013FA27BFC1D788681
+    DOWNLOAD_NAME onnxruntime-directml-1.24.4.zip
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_Declare(directml
+    URL https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg
+    URL_HASH SHA256=4E7CB7DDCE8CF837A7A75DC029209B520CA0101470FCDF275C1F49736A3615B9
+    DOWNLOAD_NAME directml-1.15.4.zip
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(onnxruntime directml)
+set(ORT_NATIVE ${onnxruntime_SOURCE_DIR}/runtimes/win-x64/native)
+
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+set(CMAKE_INSTALL_UCRT_LIBRARIES FALSE)
+include(InstallRequiredSystemLibraries)
+
+set(BACKGROUND_DIR ${CMAKE_BINARY_DIR}/bin/plugins/background)
+add_library(background SHARED plugins/background/background.cpp)
+target_include_directories(background PRIVATE sdk ${onnxruntime_SOURCE_DIR}/build/native/include)
+target_link_libraries(background PRIVATE ${ORT_NATIVE}/onnxruntime.lib windowscodecs ole32 mfplat mfreadwrite mfuuid d3d11 dxgi)
+set_target_properties(background PROPERTIES PREFIX "" RUNTIME_OUTPUT_DIRECTORY ${BACKGROUND_DIR})
+add_custom_command(TARGET background POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${BACKGROUND_DIR}/models
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/plugins/background/plugin.json ${BACKGROUND_DIR}
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_SOURCE_DIR}/plugins/background/models/selfie_segmentation.onnx
+        ${CMAKE_SOURCE_DIR}/plugins/background/models/modnet.onnx
+        ${CMAKE_SOURCE_DIR}/plugins/background/models/MODELS.md
+        ${BACKGROUND_DIR}/models
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${ORT_NATIVE}/onnxruntime.dll ${ORT_NATIVE}/onnxruntime_providers_shared.dll
+        ${directml_SOURCE_DIR}/bin/x64-win/DirectML.dll
+        ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+        ${BACKGROUND_DIR})
+add_dependencies(Lenscord background)
+
+FetchContent_Declare(qrcodegen
+    URL https://github.com/nayuki/QR-Code-generator/archive/refs/tags/v1.8.0.zip
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(qrcodegen)
+target_sources(Lenscord PRIVATE ${qrcodegen_SOURCE_DIR}/cpp/qrcodegen.cpp)
+target_include_directories(Lenscord PRIVATE ${qrcodegen_SOURCE_DIR}/cpp)
+
+set(WIFI_CAMERA_DIR ${CMAKE_BINARY_DIR}/bin/plugins/wifi-camera)
+add_library(wifi_camera SHARED
+    plugins/wifi-camera/wifi_camera.cpp
+    plugins/wifi-camera/wifi_camera.rc
+    ${qrcodegen_SOURCE_DIR}/cpp/qrcodegen.cpp)
+target_include_directories(wifi_camera PRIVATE sdk ${qrcodegen_SOURCE_DIR}/cpp)
+target_link_libraries(wifi_camera PRIVATE ws2_32 secur32 crypt32 ncrypt bcrypt iphlpapi windowscodecs ole32 gdi32)
+set_target_properties(wifi_camera PROPERTIES PREFIX "" RUNTIME_OUTPUT_DIRECTORY ${WIFI_CAMERA_DIR})
+add_custom_command(TARGET wifi_camera POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/plugins/wifi-camera/plugin.json ${WIFI_CAMERA_DIR})
+add_dependencies(Lenscord wifi_camera)
 
 add_executable(LenscordFakeDevice tools/fake_device.cpp)
 target_link_libraries(LenscordFakeDevice PRIVATE mfplat mfuuid ws2_32 ole32)

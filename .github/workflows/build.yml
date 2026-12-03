@@ -41,7 +41,7 @@ jobs:
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item "installer\Output\Lenscord-Setup-$env:VERSION.exe" dist\
-          Compress-Archive -Path build\bin\Lenscord.exe, build\bin\LenscordVCam.dll, LICENSE, THIRD_PARTY_NOTICES.md `
+          Compress-Archive -Path build\bin\Lenscord.exe, build\bin\LenscordVCam.dll, build\bin\plugins, LICENSE, THIRD_PARTY_NOTICES.md `
             -DestinationPath "dist\Lenscord-$env:VERSION-Windows-portable.zip"
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lenscord WLAN-Kamera</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; background: #0d0f13; color: #e8ebf1;
+         padding: max(16px, env(safe-area-inset-top)) 16px 24px; }
+  h1 { font-size: 22px; margin: 4px 0 2px; display: flex; align-items: center; gap: 10px; }
+  .logo { width: 26px; height: 26px; border-radius: 7px; background: #4d8dff; display: grid; place-items: center; }
+  .logo::after { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 3px solid #fff; }
+  #status { color: #8a93a6; margin: 0 0 14px; min-height: 20px; }
+  #status.ok { color: #3dd68c; }
+  #status.err { color: #f06a6a; }
+  video { width: 100%; max-height: 52vh; background: #000; border-radius: 14px; object-fit: contain; display: block; }
+  .row { display: flex; gap: 10px; margin-top: 12px; }
+  select, button { flex: 1; font-size: 16px; padding: 12px; border-radius: 12px; border: 0; background: #1c2028; color: #e8ebf1; }
+  label { display: block; margin-top: 14px; color: #8a93a6; font-size: 14px; }
+  input[type=range] { width: 100%; margin-top: 6px; accent-color: #4d8dff; }
+  button#go { margin-top: 16px; width: 100%; background: #4d8dff; color: #fff; font-weight: 600; font-size: 17px; padding: 15px; }
+  button#go.stop { background: #3a2228; }
+  .hint { color: #8a93a6; font-size: 13px; margin-top: 14px; line-height: 1.45; }
+  details { margin-top: 18px; background: #15181e; border-radius: 12px; padding: 12px 14px; }
+  summary { cursor: pointer; font-weight: 600; }
+  ol.hint { padding-left: 20px; }
+  ol.hint li { margin-bottom: 6px; }
+  .btn { display: block; text-align: center; margin-top: 12px; padding: 12px; border-radius: 12px; background: #1c2028; color: #4d8dff;
+         font-weight: 600; text-decoration: none; }
+</style>
+</head>
+<body>
+<h1><span class="logo"></span>Lenscord WLAN-Kamera</h1>
+<p id="status">Bereit</p>
+<video id="v" playsinline muted autoplay></video>
+<div class="row">
+  <select id="cam">
+    <option value="user">Frontkamera</option>
+    <option value="environment" selected>Rückkamera</option>
+  </select>
+  <select id="res">
+    <option value="480">480p</option>
+    <option value="720" selected>720p</option>
+    <option value="1080">1080p</option>
+  </select>
+</div>
+<label>Bildqualität <input type="range" id="q" min="40" max="95" value="80"></label>
+<button id="go">Kamera starten</button>
+<p class="hint">Halte das Handy quer für ein Bild im Webcam-Format. Lass diese Seite geöffnet und das Display an,
+sonst stoppt der Browser die Kamera. Bei schwachem WLAN hilft eine niedrigere Auflösung.</p>
+<details id="trust">
+  <summary>Sicherheitswarnung dauerhaft entfernen</summary>
+  <p class="hint">Installiere einmalig das Lenscord-Zertifikat. Danach öffnet sich diese Seite ohne Warnung, auch wenn sich die
+  Adresse des PCs ändert. Das Zertifikat gilt ausschließlich für Adressen im Heimnetz und kann keine anderen Webseiten beglaubigen.</p>
+  <a class="btn" href="/lenscord-ca.crt" download="lenscord-ca.crt">Zertifikat laden</a>
+  <ol class="hint" id="steps-ios" hidden>
+    <li>„Zertifikat laden“ tippen und „Zulassen“ wählen.</li>
+    <li>Einstellungen öffnen → oben „Profil geladen“ → „Installieren“.</li>
+    <li>Einstellungen → Allgemein → Info → ganz unten „Zertifikatsvertrauenseinstellungen“ → „Lenscord Local CA“ einschalten.</li>
+    <li>Diese Seite neu laden.</li>
+  </ol>
+  <ol class="hint" id="steps-android" hidden>
+    <li>„Zertifikat laden“ tippen.</li>
+    <li>Einstellungen → Sicherheit (oder „Sicherheit & Datenschutz“) → Weitere Einstellungen → Verschlüsselung &amp; Anmeldedaten → Zertifikat installieren → CA-Zertifikat → „Trotzdem installieren“ → die Datei „lenscord-ca.crt“ wählen.</li>
+    <li>Chrome vollständig schließen und diese Seite neu öffnen.</li>
+  </ol>
+</details>
+<script>
+const v = document.getElementById('v'), st = document.getElementById('status'), go = document.getElementById('go');
+const cam = document.getElementById('cam'), res = document.getElementById('res'), q = document.getElementById('q');
+const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+let ws = null, stream = null, running = false, inflight = 0, sent = 0, wake = null;
+
+function status(text, cls) { st.textContent = text; st.className = cls || ''; }
+
+async function start() {
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    status('Kamera nicht verfügbar: Die Seite muss über https:// geöffnet sein.', 'err');
+    return;
+  }
+  try {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    const h = +res.value, w = Math.round(h * 16 / 9);
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: cam.value, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } }, audio: false });
+    v.srcObject = stream;
+    await v.play();
+  } catch (e) {
+    status('Kein Kamerazugriff: ' + e.message, 'err');
+    return;
+  }
+  running = true;
+  go.textContent = 'Stoppen';
+  go.className = 'stop';
+  if (!ws || ws.readyState > 1) connect();
+  try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  tick();
+}
+
+function stop() {
+  running = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  if (ws) ws.close();
+  ws = null;
+  if (wake) wake.release();
+  wake = null;
+  go.textContent = 'Kamera starten';
+  go.className = '';
+  status('Gestoppt');
+}
+
+function connect() {
+  ws = new WebSocket('wss://' + location.host + '/ws');
+  ws.binaryType = 'arraybuffer';
+  inflight = 0;
+  ws.onopen = () => status('Verbunden mit Lenscord', 'ok');
+  ws.onmessage = () => { inflight = Math.max(0, inflight - 1); };
+  ws.onclose = () => {
+    if (!running) return;
+    status('Verbindung getrennt, neuer Versuch ...', 'err');
+    setTimeout(() => { if (running) connect(); }, 1000);
+  };
+}
+
+function tick() {
+  if (!running) return;
+  if (ws && ws.readyState === 1 && inflight < 2 && v.videoWidth > 0) {
+    if (canvas.width !== v.videoWidth || canvas.height !== v.videoHeight) {
+      canvas.width = v.videoWidth;
+      canvas.height = v.videoHeight;
+    }
+    ctx.drawImage(v, 0, 0);
+    inflight++;
+    canvas.toBlob(b => {
+      if (b && ws && ws.readyState === 1) { b.arrayBuffer().then(a => { ws.send(a); sent++; }); }
+      else inflight = Math.max(0, inflight - 1);
+    }, 'image/jpeg', q.value / 100);
+  }
+  if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(tick); else requestAnimationFrame(tick);
+}
+
+setInterval(() => {
+  if (running && ws && ws.readyState === 1) status('Überträgt · ' + canvas.width + ' × ' + canvas.height + ' · ' + sent + ' fps', 'ok');
+  sent = 0;
+}, 1000);
+
+const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+document.getElementById(isIos ? 'steps-ios' : 'steps-android').hidden = false;
+go.onclick = () => running ? stop() : start();
+cam.onchange = res.onchange = () => { if (running) start(); };
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && running && navigator.wakeLock) {
+    try { wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  }
+});
+</script>
+</body>
+</html>

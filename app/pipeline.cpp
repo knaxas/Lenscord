@@ -9,7 +9,9 @@ namespace lenscord {
 void Pipeline::Start(std::function<void()> requestKeyframe) {
     requestKeyframe_ = std::move(requestKeyframe);
     quit_ = false;
+    sourceQuit_ = false;
     thread_ = std::thread([this] { Run(); });
+    sourceThread_ = std::thread([this] { SourceLoop(); });
 }
 
 void Pipeline::Stop() {
@@ -18,6 +20,8 @@ void Pipeline::Stop() {
         quit_ = true;
     }
     cv_.notify_all();
+    sourceQuit_ = true;
+    if (sourceThread_.joinable()) sourceThread_.join();
     if (thread_.joinable()) thread_.join();
 }
 
@@ -132,6 +136,7 @@ void Pipeline::Run() {
 }
 
 void Pipeline::OnFrame(Nv12Frame& frame) {
+    if (plugins_) plugins_->Process(frame);
     vcam_.WriteFrame(frame);
     {
         std::lock_guard g(previewLock_);
@@ -142,6 +147,38 @@ void Pipeline::OnFrame(Nv12Frame& frame) {
     ++outFrames_;
     stats_.width = preview_.width;
     stats_.height = preview_.height;
+}
+
+void Pipeline::SourceLoop() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    while (!sourceQuit_) {
+        if (!plugins_) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            continue;
+        }
+        std::string name, preferred;
+        {
+            std::lock_guard g(sourcePrefLock_);
+            preferred = preferredSource_;
+        }
+        if (!sourceAllowed_) {
+            plugins_->PollSource(sourceFrame_, name, preferred, false);
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            continue;
+        }
+        if (plugins_->PollSource(sourceFrame_, name, preferred, true)) {
+            {
+                std::lock_guard s(statsLock_);
+                sourceName_ = name;
+                lastSourceFrame_ = std::chrono::steady_clock::now();
+                ++inFrames_;
+            }
+            OnFrame(sourceFrame_);
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+    }
+    CoUninitialize();
 }
 
 bool Pipeline::TakePreview(Nv12Frame& out, uint64_t& seq) {
@@ -165,6 +202,7 @@ PipelineStats Pipeline::Stats() {
         decodeMsAcc_ = 0;
         statsStart_ = now;
     }
+    stats_.source = now - lastSourceFrame_ < std::chrono::seconds(1) ? sourceName_ : std::string();
     return stats_;
 }
 

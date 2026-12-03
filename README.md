@@ -38,7 +38,9 @@ Alle Downloads gibt es auf der **Releases**-Seite des Repositorys:
 | `ios/`     | iOS/iPadOS-App (Swift, AVFoundation + VideoToolbox) |
 | `android/` | Android-App (Kotlin, Camera2 + MediaCodec) |
 | `tools/`   | Gerätesimulator zum Testen ohne Handy |
-| `docs/`    | Protokollbeschreibung |
+| `plugins/` | Mitgelieferte Plugins (Hintergrund) |
+| `sdk/`     | Plugin-Schnittstelle und Beispiel-Plugin |
+| `docs/`    | Protokoll- und Plugin-Dokumentation |
 
 ## Voraussetzungen (PC)
 
@@ -136,6 +138,66 @@ Optionen:
 Die virtuelle Kamera bietet die Modi des Geräts und gängige Formate (bis 4K60) an.
 Ist kein Gerät verbunden, zeigt sie ein dunkles „Kein Signal“-Bild.
 
+## Plugins
+
+Lenscord selbst ist „nur“ die Kamera. Zusätzliche Funktionen kommen als Plugins, die man im Tab
+**Plugins** ein- und ausschaltet, einstellt und installiert. Jedes Plugin bearbeitet das Bild,
+bevor es die virtuelle Kamera erreicht. Effekte sind also in Zoom, Teams, OBS usw. sichtbar.
+
+### Mitgeliefert: Hintergrund
+
+Ersetzt deinen Hintergrund durch ein eigenes Bild oder zeichnet ihn weich, wie bei Zoom. Eine KI
+schneidet dich aus dem Bild aus, komplett lokal auf dem PC.
+
+| Einstellung | Wirkung |
+|---|---|
+| Hintergrund | Eigenes Bild, Weichzeichnen, Video in Endlosschleife oder dein Bildschirm (für Präsentationen) |
+| Hintergrundbild | Beliebiges Foto (JPG, PNG, …). Es wird passend zugeschnitten |
+| Hintergrundvideo | MP4, MOV, WMV, … Läuft ohne Ton in Endlosschleife |
+| Bildschirm Nr. | Welcher Monitor als Hintergrund gezeigt wird. Er wird vollständig angezeigt, nicht beschnitten |
+| Unschärfe | Stärke des Weichzeichners |
+| Personengröße / Position | Verkleinert dich und setzt dich z. B. unten rechts in die Präsentation |
+| Qualität | **Hoch** kombiniert zwei KI-Modelle: MediaPipe erkennt robust die ganze Person (auch bei geneigtem Kopf), MODNet trennt einzelne Haare sauber. **Schnell** nutzt nur MediaPipe und braucht kaum Leistung |
+| Kantenschärfe | Wie weich der Übergang zwischen dir und dem Hintergrund ist |
+| Grafikkarte nutzen | Qualität Hoch auf der Grafikkarte (DirectML, NVIDIA/AMD/Intel) |
+| Maske anzeigen | Zeigt zur Kontrolle, was als Person erkannt wird |
+
+Rechenzeit bei 4K und 60 fps: etwa 13 ms pro Bild mit „Hoch“ auf der Grafikkarte, etwa 5 ms mit
+„Schnell“. Weichzeichnen kostet ein paar Millisekunden mehr.
+
+Für Präsentationen in Lenscord **„Horizontal spiegeln“ ausschalten**, sonst erscheint die Schrift des
+Bildschirms spiegelverkehrt.
+
+### Mitgeliefert: WLAN-Kamera
+
+Nutzt die Kamera jedes Handys übers WLAN, **ohne Kabel und ohne App**. Lenscord startet dafür eine kleine,
+verschlüsselte Webseite im Heimnetz:
+
+1. Plugin einschalten. Unter **Kamera** erscheint „WLAN-Kamera“ als Gerät neben den USB-Geräten.
+   Anklicken zeigt rechts einen QR-Code.
+2. Handy ins gleiche WLAN, QR-Code scannen (oder die angezeigte Adresse `https://<PC-IP>:47900` öffnen).
+3. Kamera erlauben und „Kamera starten“ tippen.
+4. In Lenscord „Als Kamera verwenden“ klicken. Eine laufende USB-Übertragung wird dabei beendet.
+
+Ohne Auswahl springt die WLAN-Kamera automatisch ein, solange kein USB-Gerät überträgt.
+
+**Sicherheitswarnung im Browser:** Browser geben die Kamera nur über HTTPS frei. Lenscord erzeugt dafür
+auf jedem PC ein eigenes Zertifikat, das der Browser zunächst nicht kennt. Die Warnung lässt sich
+einmal bestätigen oder dauerhaft entfernen: Auf der Handyseite unter „Sicherheitswarnung dauerhaft
+entfernen“ das Lenscord-Zertifikat laden und installieren (iOS: Profil installieren und unter
+Allgemein › Info › Zertifikatsvertrauenseinstellungen einschalten; Android: Sicherheit › Verschlüsselung
+& Anmeldedaten › CA-Zertifikat installieren). Das Zertifikat ist technisch auf private Adressen
+(`10.x`, `172.16–31.x`, `192.168.x`) beschränkt und kann keine Webseiten im Internet beglaubigen. Der
+private Schlüssel verlässt den PC nicht.
+
+Beim ersten Start fragt die Windows-Firewall, ob Lenscord im Netzwerk erreichbar sein darf. Für
+**private Netzwerke** erlauben. Die Verzögerung ist etwas höher als per USB, je nach WLAN etwa 100 bis
+200 ms. Bei schwachem WLAN auf der Handyseite 480p oder 720p wählen.
+
+### Eigene Plugins
+
+Plugins sind DLLs mit einer kleinen C-Schnittstelle (`sdk/lenscord_plugin.h`). Eine Anleitung
+steht in [docs/PLUGINS.md](docs/PLUGINS.md), ein kopierfertiges Beispiel in `sdk/example-plugin`.
 ## Testen ohne Handy
 
 ```bat

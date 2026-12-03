@@ -1,5 +1,7 @@
 #include "app.h"
 
+#include <shlobj.h>
+
 #include <algorithm>
 #include <nlohmann/json.hpp>
 
@@ -16,6 +18,22 @@ bool App::Init(ID3D11Device* device, ID3D11DeviceContext* context, float dpiScal
     vcamSupported_ = VcamHost::IsSupported();
     hevcAvailable_ = Decoder::IsCodecAvailable("hevc");
     if (!preview_.Init(device, context)) return false;
+
+    {
+        wchar_t exe[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::filesystem::path userDir;
+        PWSTR local = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) userDir = local;
+        CoTaskMemFree(local);
+        plugins_.Init(std::filesystem::path(exe).parent_path() / L"plugins", userDir / L"Lenscord" / L"plugins", &settings_.plugins);
+        pipeline_.SetPlugins(&plugins_);
+        pluginSnapshot_ = plugins_.Snapshot();
+        if (std::string capture = plugins_.TakeCaptureResult(); !capture.empty()) {
+            pluginMessage_ = capture;
+            pluginMessageError_ = capture.rfind("Testbilder gespeichert", 0) != 0;
+        }
+    }
 
     pipeline_.Start([this] {
         const std::string key = ActiveKey();
@@ -37,7 +55,7 @@ bool App::Init(ID3D11Device* device, ID3D11DeviceContext* context, float dpiScal
     };
     cb.onDeviceReady = [this](const std::string& key) {
         Post([this, key] {
-            if (selected_.empty() || !FindDevice(selected_)) selected_ = key;
+            if (selected_.empty() || (!FindDevice(selected_) && !FindSourcePlugin(selected_))) selected_ = key;
             const std::string active = ActiveKey();
             if (active == key || (active.empty() && settings_.autoStart)) StartStreaming(key);
         });
@@ -73,6 +91,29 @@ const DeviceInfo* App::FindDevice(const std::string& key) const {
     for (const auto& d : snapshot_)
         if (d.key == key) return &d;
     return nullptr;
+}
+
+const PluginView* App::FindSourcePlugin(const std::string& key) const {
+    if (!IsPluginKey(key)) return nullptr;
+    const std::string id = key.substr(7);
+    for (const auto& p : pluginSnapshot_)
+        if (p.id == id && p.source && p.active) return &p;
+    return nullptr;
+}
+
+void App::StartPluginSource(const std::string& key) {
+    if (!FindSourcePlugin(key)) return;
+    const std::string active = ActiveKey();
+    if (!active.empty() && active != key && !IsPluginKey(active)) devices_.StopStream(active);
+    if (active != key) {
+        pipeline_.EndStream();
+        preview_.Clear();
+    }
+    SetActiveKey(key);
+    pipeline_.SetPreferredSource(key.substr(7));
+    pipeline_.SetSourceAllowed(true);
+    settings_.lastDevice = key;
+    settings_.Save();
 }
 
 int App::AutoBitrate(int w, int h, int fps, const std::string& codec) {
@@ -148,7 +189,7 @@ void App::StartStreaming(const std::string& key) {
 
     const std::string active = ActiveKey();
     if (!active.empty() && active != key) {
-        devices_.StopStream(active);
+        if (!IsPluginKey(active)) devices_.StopStream(active);
         pipeline_.EndStream();
         preview_.Clear();
     }
@@ -163,8 +204,9 @@ void App::StartStreaming(const std::string& key) {
 void App::StopStreaming() {
     const std::string active = ActiveKey();
     if (active.empty()) return;
-    devices_.StopStream(active);
+    if (!IsPluginKey(active)) devices_.StopStream(active);
     SetActiveKey("");
+    pipeline_.SetPreferredSource("");
     pipeline_.EndStream();
     preview_.Clear();
 }
@@ -247,8 +289,29 @@ void App::Tick() {
     }
     snapshot_ = devices_.Snapshot();
     for (auto& fn : posted) fn();
+    {
+        const std::string active = ActiveKey();
+        if (IsPluginKey(active) && !FindSourcePlugin(active)) {
+            SetActiveKey("");
+            preview_.Clear();
+        }
+        const std::string current = ActiveKey();
+        const DeviceInfo* streaming = FindDevice(current);
+        pipeline_.SetPreferredSource(IsPluginKey(current) ? current.substr(7) : std::string());
+        pipeline_.SetSourceAllowed(IsPluginKey(current) || !(streaming && streaming->state == DeviceState::Streaming));
+    }
 
-    if (!FindDevice(selected_) && !snapshot_.empty()) selected_ = snapshot_.front().key;
+    if (!FindDevice(selected_) && !FindSourcePlugin(selected_)) {
+        if (!snapshot_.empty()) {
+            selected_ = snapshot_.front().key;
+        } else {
+            for (const auto& p : pluginSnapshot_)
+                if (p.source && p.active) {
+                    selected_ = "plugin:" + p.id;
+                    break;
+                }
+        }
+    }
 
     if (pipeline_.TakePreview(previewFrame_, previewSeq_)) {
         preview_.Upload(previewFrame_);
@@ -266,6 +329,11 @@ void App::Tick() {
         if (!consumer_.active) followed_ = {};
         FollowConsumerFormat();
         stats_ = pipeline_.Stats();
+        pluginSnapshot_ = plugins_.Snapshot();
+        if (std::string capture = plugins_.TakeCaptureResult(); !capture.empty()) {
+            pluginMessage_ = capture;
+            pluginMessageError_ = capture.rfind("Testbilder gespeichert", 0) != 0;
+        }
     }
 }
 

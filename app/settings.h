@@ -14,6 +14,12 @@ struct DeviceSettings {
     int bitrateMbps = 40;
 };
 
+struct PluginSettings {
+    bool enabled = false;
+    std::map<std::string, float> params;
+    std::map<std::string, std::string> texts;
+};
+
 struct Settings {
     std::map<std::string, DeviceSettings> devices;
     bool mirror = false;
@@ -21,6 +27,7 @@ struct Settings {
     bool hardwareDecode = true;
     bool autoStart = true;
     std::string lastDevice;
+    std::map<std::string, PluginSettings> plugins;
 
     void Load();
     void Save() const;

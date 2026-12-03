@@ -51,6 +51,7 @@ Name: "{commonappdata}\Lenscord"; Permissions: users-modify everyone-readexec
 [Files]
 Source: "{#BinDir}\Lenscord.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\LenscordVCam.dll"; DestDir: "{app}"; Flags: ignoreversion regserver restartreplace uninsrestartdelete
+Source: "{#BinDir}\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_NOTICES.txt"; Flags: ignoreversion
 

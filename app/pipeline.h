@@ -9,6 +9,7 @@
 
 #include "decoder.h"
 #include "net.h"
+#include "plugin_manager.h"
 #include "vcam_host.h"
 
 namespace lenscord {
@@ -22,6 +23,7 @@ struct PipelineStats {
     std::string decoderName;
     std::string error;
     int width = 0, height = 0;
+    std::string source;
 };
 
 class Pipeline {
@@ -36,6 +38,12 @@ public:
     void PushVideo(net::Packet&& packet);
     void EndStream();
     void SetHardwareDecoding(bool on) { allowHardware_ = on; }
+    void SetPlugins(PluginManager* plugins) { plugins_ = plugins; }
+    void SetSourceAllowed(bool allowed) { sourceAllowed_ = allowed; }
+    void SetPreferredSource(const std::string& id) {
+        std::lock_guard g(sourcePrefLock_);
+        preferredSource_ = id;
+    }
 
     bool TakePreview(Nv12Frame& out, uint64_t& seq);
     PipelineStats Stats();
@@ -49,8 +57,10 @@ private:
     };
     void Run();
     void OnFrame(Nv12Frame& frame);
+    void SourceLoop();
 
     VcamHost& vcam_;
+    PluginManager* plugins_ = nullptr;
     std::function<void()> requestKeyframe_;
     std::thread thread_;
     std::mutex lock_;
@@ -58,6 +68,14 @@ private:
     std::deque<Item> queue_;
     bool quit_ = false;
     std::atomic<bool> allowHardware_{true};
+    std::thread sourceThread_;
+    std::atomic<bool> sourceQuit_{false};
+    std::atomic<bool> sourceAllowed_{false};
+    Nv12Frame sourceFrame_;
+    std::string sourceName_;
+    std::mutex sourcePrefLock_;
+    std::string preferredSource_;
+    std::chrono::steady_clock::time_point lastSourceFrame_{};
 
     Decoder decoder_;
     std::string codec_;

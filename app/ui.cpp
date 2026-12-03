@@ -1,3 +1,7 @@
+#include <windows.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+
 #include <imgui.h>
 #include <imgui_internal.h>
 
@@ -6,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "app.h"
+#include "qrcodegen.hpp"
 #include "version.h"
 
 namespace lenscord {
@@ -143,6 +148,42 @@ bool PrimaryButton(const char* label, const ImVec4& color, float width) {
     return r;
 }
 
+void DrawQr(const std::string& text, float maxSize) {
+    static std::string cachedText;
+    static std::vector<uint8_t> modules;
+    static int count = 0;
+    if (text != cachedText) {
+        cachedText = text;
+        modules.clear();
+        count = 0;
+        try {
+            const auto qr = qrcodegen::QrCode::encodeText(text.c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+            count = qr.getSize();
+            modules.resize(static_cast<size_t>(count) * count);
+            for (int y = 0; y < count; ++y)
+                for (int x = 0; x < count; ++x) modules[static_cast<size_t>(y) * count + x] = qr.getModule(x, y) ? 1 : 0;
+        } catch (...) {
+            count = 0;
+        }
+    }
+    if (count == 0) return;
+    const int quiet = 2;
+    const float cell = std::max(1.0f, std::floor(maxSize / (count + quiet * 2)));
+    const float total = cell * (count + quiet * 2);
+    const float avail = ImGui::GetContentRegionAvail().x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (avail - total) * 0.5f));
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + total, p.y + total), IM_COL32(255, 255, 255, 255), cell * 1.5f);
+    for (int y = 0; y < count; ++y)
+        for (int x = 0; x < count; ++x)
+            if (modules[static_cast<size_t>(y) * count + x]) {
+                const ImVec2 a(p.x + (x + quiet) * cell, p.y + (y + quiet) * cell);
+                dl->AddRectFilled(a, ImVec2(a.x + cell, a.y + cell), IM_COL32(0, 0, 0, 255));
+            }
+    ImGui::Dummy(ImVec2(total, total));
+}
+
 bool BeginPanel(const char* id, ImVec2 size, bool scroll = false) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, kPanel);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ImGui::GetFontSize(), ImGui::GetFontSize()));
@@ -254,7 +295,11 @@ void App::DrawUI() {
     DrawHeader();
 
     ImGui::SetCursorPos(ImVec2(pad, headerH));
-    if (BeginPanel("##devices", ImVec2(leftW, bodyH), true)) DrawDeviceList();
+    if (page_ == Page::Plugins) {
+        if (BeginPanel("##plugins", ImVec2(leftW, bodyH), true)) DrawPluginList();
+    } else if (BeginPanel("##devices", ImVec2(leftW, bodyH), true)) {
+        DrawDeviceList();
+    }
     ImGui::EndChild();
 
     const float centerW = std::max(100.0f, size.x - leftW - rightW - pad * 4);
@@ -263,7 +308,11 @@ void App::DrawUI() {
     (void)centerW;
 
     ImGui::SetCursorPos(ImVec2(size.x - rightW - pad, headerH));
-    if (BeginPanel("##settings", ImVec2(rightW, bodyH), true)) DrawSettings();
+    if (page_ == Page::Plugins) {
+        if (BeginPanel("##pluginsettings", ImVec2(rightW, bodyH), true)) DrawPluginSettings();
+    } else if (BeginPanel("##settings", ImVec2(rightW, bodyH), true)) {
+        DrawSettings();
+    }
     ImGui::EndChild();
 
     ImGui::SetCursorPos(ImVec2(pad, size.y - statusH));
@@ -288,9 +337,8 @@ void App::DrawHeader() {
     ImGui::SetCursorScreenPos(ImVec2(lp.x + logo + 12 * dpi_, start.y + (headerH - titleH) * 0.5f));
     ImGui::TextUnformatted("Lenscord");
     ImGui::PopFont();
-    ImGui::SameLine(0, 12 * dpi_);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (titleH - ImGui::GetTextLineHeight()) * 0.5f);
-    ImGui::TextColored(kMuted, "Smartphone & Tablet als Webcam");
+    ImGui::SameLine(0, 36 * dpi_);
+    DrawTabs(start.y, headerH);
 
     std::string text;
     ImVec4 color;
@@ -331,8 +379,10 @@ void App::DrawDeviceList() {
     SectionTitle(fontSmall_, "GERÄTE");
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const std::string active = ActiveKey();
+    bool anySource = false;
+    for (const auto& p : pluginSnapshot_) anySource |= p.source && p.active;
 
-    if (snapshot_.empty()) {
+    if (snapshot_.empty() && !anySource) {
         ImGui::Spacing();
         ImGui::PushTextWrapPos(0);
         ImGui::TextColored(kMuted, "Noch kein Gerät gefunden.");
@@ -395,6 +445,8 @@ void App::DrawDeviceList() {
         if (hovered && subFit != sub) ImGui::SetTooltip("%s", sub.c_str());
         ImGui::PopID();
     }
+    for (const auto& p : pluginSnapshot_)
+        if (p.source && p.active) DrawPluginCard(p, active);
 
     const float lineH = ImGui::GetTextLineHeightWithSpacing();
     const float bottom = ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - lineH * 3.2f;
@@ -406,6 +458,127 @@ void App::DrawDeviceList() {
     Dot(devices_.AdbAvailable() ? kGreen : kMuted, 3.5f * dpi_);
     ImGui::TextColored(kMuted, devices_.AdbAvailable() ? "Android (adb) aktiv" : "adb nicht gefunden (Android Platform-Tools)");
     ImGui::PopFont();
+}
+
+void App::DrawPluginCard(const PluginView& pv, const std::string& active) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const std::string key = "plugin:" + pv.id;
+    ImGui::PushID(key.c_str());
+    const bool sel = key == selected_;
+    const bool live = pv.sourceState == 2;
+    const bool streaming = live && (key == active || (active.empty() && stats_.source == pv.name));
+    const float w = ImGui::GetContentRegionAvail().x;
+    const float h = 66 * dpi_;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    if (ImGui::InvisibleButton("##card", ImVec2(w, h))) selected_ = key;
+    const bool hovered = ImGui::IsItemHovered();
+    const float r = 10 * dpi_;
+    if (sel) {
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), U32(kPanelHi), r);
+        dl->AddRect(p, ImVec2(p.x + w, p.y + h), U32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.55f)), r, 0, 1.5f * dpi_);
+    } else if (hovered) {
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), U32(Hex(0x1A1D24)), r);
+    }
+
+    const float gx = p.x + 14 * dpi_, gy = p.y + 15 * dpi_;
+    const float gw = 20 * dpi_, gh = 36 * dpi_;
+    const ImU32 ink = U32(sel ? kText : kMuted);
+    dl->AddRect(ImVec2(gx, gy), ImVec2(gx + gw, gy + gh), ink, 5 * dpi_, 0, 1.6f * dpi_);
+    const ImVec2 wc(gx + gw * 0.5f, gy + gh * 0.62f);
+    dl->AddCircleFilled(wc, 1.8f * dpi_, ink, 8);
+    dl->PathArcTo(wc, 5 * dpi_, -2.36f, -0.79f, 8);
+    dl->PathStroke(ink, 0, 1.4f * dpi_);
+    dl->PathArcTo(wc, 9 * dpi_, -2.36f, -0.79f, 10);
+    dl->PathStroke(ink, 0, 1.4f * dpi_);
+    const ImVec4 sc = streaming ? kGreen : live ? kAccent : kMuted;
+    dl->AddCircleFilled(ImVec2(gx + gw, gy + 1 * dpi_), 5 * dpi_, U32(kPanel), 16);
+    dl->AddCircleFilled(ImVec2(gx + gw, gy + 1 * dpi_), 3.8f * dpi_, U32(sc), 16);
+
+    const float tx = gx + gw + 16 * dpi_;
+    const float maxW = p.x + w - tx - 8 * dpi_;
+    ImGui::PushFont(fontBold_);
+    std::string name = pv.name;
+    while (name.size() > 3 && ImGui::CalcTextSize(name.c_str()).x > maxW) name = name.substr(0, name.size() - 4) + "...";
+    dl->AddText(ImVec2(tx, p.y + 12 * dpi_), U32(kText), name.c_str());
+    ImGui::PopFont();
+
+    std::string sub = streaming ? "Überträgt · WLAN" : live ? "Verbunden · WLAN" : "Wartet auf Verbindung";
+    if (!pv.error.empty()) sub = pv.error;
+    ImGui::PushFont(fontSmall_);
+    std::string subFit = sub;
+    while (subFit.size() > 3 && ImGui::CalcTextSize(subFit.c_str()).x > maxW) subFit = subFit.substr(0, subFit.size() - 4) + "...";
+    dl->AddText(ImVec2(tx, p.y + 38 * dpi_), U32(streaming ? kGreen : kMuted), subFit.c_str());
+    ImGui::PopFont();
+    if (hovered && subFit != sub) ImGui::SetTooltip("%s", sub.c_str());
+    ImGui::PopID();
+}
+
+void App::DrawLink(const std::string& label, const std::string& link) {
+    const float fullW = ImGui::GetContentRegionAvail().x;
+    if (!label.empty()) ImGui::TextUnformatted(label.c_str());
+    if (link.empty()) {
+        ImGui::PushFont(fontSmall_);
+        ImGui::TextColored(kMuted, "Wird vorbereitet ...");
+        ImGui::PopFont();
+        return;
+    }
+    ImGui::Spacing();
+    DrawQr(link, std::min(fullW, 210 * dpi_));
+    ImGui::Spacing();
+    ImGui::PushFont(fontBold_);
+    const float tw = ImGui::CalcTextSize(link.c_str()).x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (fullW - tw) * 0.5f));
+    ImGui::TextColored(kAccent, "%s", link.c_str());
+    ImGui::PopFont();
+    if (ImGui::Button("Link kopieren", ImVec2(fullW, 0))) ImGui::SetClipboardText(link.c_str());
+    ImGui::PushFont(fontSmall_);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(kMuted, "Mit der Handykamera scannen. Handy und PC müssen im gleichen WLAN sein.");
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+}
+
+void App::DrawSourcePluginSettings(const PluginView& p) {
+    const std::string key = "plugin:" + p.id;
+    const std::string active = ActiveKey();
+    const float fullW = ImGui::GetContentRegionAvail().x;
+    SectionTitle(fontSmall_, "QUELLE");
+    ImGui::PushFont(fontTitle_);
+    ImGui::TextUnformatted(p.name.c_str());
+    ImGui::PopFont();
+    ImGui::PushTextWrapPos(0);
+    if (!p.error.empty()) {
+        Dot(kRed, 4 * dpi_);
+        ImGui::TextColored(kRed, "%s", p.error.c_str());
+    } else {
+        Dot(p.sourceState == 2 ? kGreen : kMuted, 4 * dpi_);
+        ImGui::TextUnformatted(p.sourceState == 2 ? "Handy verbunden" : "Noch kein Handy verbunden");
+    }
+    ImGui::PopTextWrapPos();
+
+    for (const auto& prm : p.params)
+        if (prm.type == LC_PARAM_LINK && p.sourceState != 2) {
+            ImGui::Spacing();
+            DrawLink("", prm.text);
+        }
+
+    ImGui::Spacing();
+    if (active == key) {
+        if (PrimaryButton("Übertragung stoppen", Hex(0x3A2228), fullW)) StopStreaming();
+    } else {
+        if (PrimaryButton("Als Kamera verwenden", kAccent, fullW)) StartPluginSource(key);
+        if (const DeviceInfo* usb = FindDevice(active)) {
+            ImGui::PushFont(fontSmall_);
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextColored(kMuted, "Die Übertragung von „%s“ wird dabei beendet.", usb->name.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopFont();
+        }
+    }
+    if (ImGui::Button("Plugin-Einstellungen", ImVec2(fullW, 0))) {
+        page_ = Page::Plugins;
+        selectedPlugin_ = p.id;
+    }
 }
 
 void App::DrawPreview() {
@@ -429,11 +602,16 @@ void App::DrawPreview() {
             const ImVec2 ip(std::floor(origin.x + (w - iw) * 0.5f), std::floor(origin.y + (h - ih) * 0.5f));
             dl->AddImageRounded(reinterpret_cast<ImTextureID>(srv), ip, ImVec2(ip.x + iw, ip.y + ih), ImVec2(0, 0),
                                 ImVec2(1, 1), IM_COL32_WHITE, 10 * dpi_);
-            if (activeDev && activeDev->streamWidth > 0) {
-                char buf[96];
-                std::snprintf(buf, sizeof(buf), "%d × %d  ·  %d fps  ·  %s", activeDev->streamWidth,
-                              activeDev->streamHeight, activeDev->streamFps,
-                              activeDev->streamCodec == "hevc" ? "HEVC" : "H.264");
+            const bool usb = activeDev && activeDev->state == DeviceState::Streaming && activeDev->streamWidth > 0;
+            if (usb || !stats_.source.empty()) {
+                char buf[128];
+                if (usb)
+                    std::snprintf(buf, sizeof(buf), "%d × %d  ·  %d fps  ·  %s", activeDev->streamWidth,
+                                  activeDev->streamHeight, activeDev->streamFps,
+                                  activeDev->streamCodec == "hevc" ? "HEVC" : "H.264");
+                else
+                    std::snprintf(buf, sizeof(buf), "%s  ·  %d × %d  ·  %.0f fps", stats_.source.c_str(), preview_.FrameWidth(),
+                                  preview_.FrameHeight(), stats_.outputFps);
                 ImGui::PushFont(fontSmall_);
                 const ImVec2 ts = ImGui::CalcTextSize(buf);
                 const ImVec2 cp(ip.x + 12 * dpi_, ip.y + 12 * dpi_);
@@ -447,7 +625,14 @@ void App::DrawPreview() {
         const char* title = "Kein Signal";
         std::string hint;
         const DeviceInfo* sel = FindDevice(selected_);
-        if (snapshot_.empty()) {
+        const PluginView* activeSource = FindSourcePlugin(active);
+        const PluginView* selSource = FindSourcePlugin(selected_);
+        if (activeSource) {
+            title = "Warte auf Bild...";
+            hint = "Scanne rechts den QR-Code mit dem Handy und tippe dort auf „Kamera starten“.";
+        } else if (selSource) {
+            hint = "Klicke rechts auf „Als Kamera verwenden“.";
+        } else if (snapshot_.empty()) {
             hint = "Schließe dein iPhone, iPad oder Android-Gerät per USB an.";
         } else if (sel && sel->state == DeviceState::NeedsApp) {
             hint = "Öffne die Lenscord-App auf „" + sel->name + "“.";
@@ -475,7 +660,9 @@ void App::DrawPreview() {
 
 void App::DrawSettings() {
     const DeviceInfo* dev = FindDevice(selected_);
-    if (dev && (dev->state == DeviceState::Ready || dev->state == DeviceState::Streaming) && !dev->cameras.empty()) {
+    if (const PluginView* src = FindSourcePlugin(selected_)) {
+        DrawSourcePluginSettings(*src);
+    } else if (dev && (dev->state == DeviceState::Ready || dev->state == DeviceState::Streaming) && !dev->cameras.empty()) {
         DrawStreamSettings(*dev);
     } else {
         SectionTitle(fontSmall_, "ÜBERTRAGUNG");
@@ -697,7 +884,11 @@ void App::DrawStatusBar() {
     ImGui::SetCursorPosY(y);
     const std::string active = ActiveKey();
     const DeviceInfo* dev = FindDevice(active);
-    if (dev && dev->state == DeviceState::Streaming && stats_.outputFps > 0) {
+    if (!(dev && dev->state == DeviceState::Streaming) && !stats_.source.empty()) {
+        Dot(kGreen, 3.5f * dpi_);
+        ImGui::TextColored(kMuted, "%s  ·  %d × %d  ·  %.0f fps", stats_.source.c_str(), stats_.width, stats_.height,
+                           stats_.outputFps);
+    } else if (dev && dev->state == DeviceState::Streaming && stats_.outputFps > 0) {
         Dot(kGreen, 3.5f * dpi_);
         ImGui::TextColored(kMuted, "%s  ·  %d × %d  ·  %.0f fps  ·  %.1f Mbit/s  ·  Decoder: %s (%.1f ms)",
                            dev->name.c_str(), stats_.width, stats_.height, stats_.outputFps, stats_.mbps,
@@ -715,6 +906,395 @@ void App::DrawStatusBar() {
     ImGui::SetCursorPosX(vp->WorkSize.x - 16 * dpi_ - ImGui::CalcTextSize(version).x);
     ImGui::TextColored(Hex(0x5C6474), "%s", version);
     ImGui::PopFont();
+}
+
+namespace {
+
+bool ToggleSwitch(const char* id, bool* v, float scale) {
+    const float h = 20 * scale, w = 36 * scale;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
+    if (clicked) *v = !*v;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const bool hovered = ImGui::IsItemHovered();
+    ImVec4 bg = *v ? kAccent : Hex(0x343B4A);
+    if (hovered) bg = ImVec4(bg.x * 1.1f, bg.y * 1.1f, bg.z * 1.1f, 1);
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), U32(bg), h * 0.5f);
+    const float r = h * 0.5f - 3 * scale;
+    const float cx = *v ? p.x + w - h * 0.5f : p.x + h * 0.5f;
+    dl->AddCircleFilled(ImVec2(cx, p.y + h * 0.5f), r, IM_COL32(255, 255, 255, 255), 20);
+    return clicked;
+}
+
+std::wstring Widen(const std::string& s) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+std::string Narrow(const std::wstring& w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+bool PickFile(const wchar_t* title, const std::wstring& filterName, const std::wstring& filterSpec, std::wstring& out) {
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return false;
+    const COMDLG_FILTERSPEC filter[] = {{filterName.c_str(), filterSpec.c_str()}};
+    dlg->SetFileTypes(1, filter);
+    dlg->SetTitle(title);
+    bool ok = false;
+    if (SUCCEEDED(dlg->Show(GetActiveWindow()))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                out = path;
+                ok = true;
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return ok;
+}
+
+}
+
+void App::DrawTabs(float top, float headerH) {
+    const char* labels[] = {"Kamera", "Plugins"};
+    const Page pages[] = {Page::Camera, Page::Plugins};
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::PushFont(fontBold_);
+    const float lineH = ImGui::GetTextLineHeight();
+    for (int i = 0; i < 2; ++i) {
+        if (i > 0) ImGui::SameLine(0, 26 * dpi_);
+        const ImVec2 ts = ImGui::CalcTextSize(labels[i]);
+        ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, top + (headerH - lineH) * 0.5f));
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##tab", ImVec2(ts.x, lineH + 10 * dpi_))) page_ = pages[i];
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::PopID();
+        const bool sel = page_ == pages[i];
+        dl->AddText(p, U32(sel ? kText : (hovered ? Hex(0xB8BFCC) : kMuted)), labels[i]);
+        if (sel)
+            dl->AddRectFilled(ImVec2(p.x, p.y + lineH + 5 * dpi_), ImVec2(p.x + ts.x, p.y + lineH + 7.5f * dpi_), U32(kAccent),
+                              2 * dpi_);
+        if (i == 1) {
+            int active = 0;
+            for (const auto& pl : pluginSnapshot_) active += pl.active;
+            if (active > 0) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "%d", active);
+                ImGui::PushFont(fontSmall_);
+                const ImVec2 bs = ImGui::CalcTextSize(buf);
+                const float bw = std::max(bs.x + 10 * dpi_, bs.y + 4 * dpi_);
+                const ImVec2 bp(p.x + ts.x + 6 * dpi_, p.y + (lineH - bs.y - 4 * dpi_) * 0.5f);
+                dl->AddRectFilled(bp, ImVec2(bp.x + bw, bp.y + bs.y + 4 * dpi_), U32(kAccent), 10 * dpi_);
+                dl->AddText(ImVec2(bp.x + (bw - bs.x) * 0.5f, bp.y + 2 * dpi_), IM_COL32(255, 255, 255, 255), buf);
+                ImGui::PopFont();
+            }
+        }
+    }
+    ImGui::PopFont();
+}
+
+void App::DrawPluginList() {
+    SectionTitle(fontSmall_, "PLUGINS");
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (pluginSnapshot_.empty()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(kMuted, "Keine Plugins installiert.");
+        ImGui::PopTextWrapPos();
+    }
+    if ((selectedPlugin_.empty() || std::none_of(pluginSnapshot_.begin(), pluginSnapshot_.end(),
+                                                 [&](const PluginView& p) { return p.id == selectedPlugin_; })) &&
+        !pluginSnapshot_.empty())
+        selectedPlugin_ = pluginSnapshot_.front().id;
+
+    for (const auto& pl : pluginSnapshot_) {
+        ImGui::PushID(pl.id.c_str());
+        const bool sel = pl.id == selectedPlugin_;
+        const float w = ImGui::GetContentRegionAvail().x;
+        const float h = 62 * dpi_;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float toggleW = 36 * dpi_;
+        if (ImGui::InvisibleButton("##card", ImVec2(w - toggleW - 14 * dpi_, h))) selectedPlugin_ = pl.id;
+        const bool hovered = ImGui::IsItemHovered();
+        const float r = 10 * dpi_;
+        if (sel) {
+            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), U32(kPanelHi), r);
+            dl->AddRect(p, ImVec2(p.x + w, p.y + h), U32(ImVec4(kAccent.x, kAccent.y, kAccent.z, 0.55f)), r, 0, 1.5f * dpi_);
+        } else if (hovered) {
+            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), U32(Hex(0x1A1D24)), r);
+        }
+        const float tx = p.x + 14 * dpi_;
+        const float maxW = w - toggleW - 40 * dpi_;
+        ImGui::PushFont(fontBold_);
+        std::string name = pl.name;
+        while (name.size() > 3 && ImGui::CalcTextSize(name.c_str()).x > maxW) name = name.substr(0, name.size() - 4) + "...";
+        dl->AddText(ImVec2(tx, p.y + 11 * dpi_), U32(kText), name.c_str());
+        ImGui::PopFont();
+        ImGui::PushFont(fontSmall_);
+        std::string sub;
+        ImVec4 subColor = kMuted;
+        if (!pl.error.empty()) {
+            sub = "Fehler";
+            subColor = kRed;
+        } else if (pl.active) {
+            sub = pl.status.empty() ? "Aktiv" : pl.status;
+            subColor = kGreen;
+        } else {
+            sub = "v" + pl.version + (pl.bundled ? "  ·  mitgeliefert" : "");
+        }
+        while (sub.size() > 3 && ImGui::CalcTextSize(sub.c_str()).x > maxW) sub = sub.substr(0, sub.size() - 4) + "...";
+        dl->AddText(ImVec2(tx, p.y + 36 * dpi_), U32(subColor), sub.c_str());
+        ImGui::PopFont();
+
+        ImGui::SetCursorScreenPos(ImVec2(p.x + w - toggleW - 12 * dpi_, p.y + (h - 20 * dpi_) * 0.5f));
+        bool on = pl.enabled;
+        if (ToggleSwitch("##on", &on, dpi_)) {
+            plugins_.SetEnabled(pl.id, on);
+            selectedPlugin_ = pl.id;
+            settings_.Save();
+            pluginSnapshot_ = plugins_.Snapshot();
+        }
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + ImGui::GetStyle().ItemSpacing.y));
+        ImGui::PopID();
+    }
+
+    const float lineH = ImGui::GetFrameHeightWithSpacing();
+    const float bottom = ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - lineH * 2 - 70 * dpi_;
+    if (ImGui::GetCursorPosY() < bottom) ImGui::SetCursorPosY(bottom);
+    ImGui::Separator();
+    const float fullW = ImGui::GetContentRegionAvail().x;
+    if (ImGui::Button("Plugin installieren (.zip) ...", ImVec2(fullW, 0))) {
+        std::wstring zip;
+        if (PickFile(L"Plugin installieren", L"Lenscord-Plugin (*.zip)", L"*.zip", zip)) {
+            std::string msg;
+            pluginMessageError_ = !plugins_.InstallFromZip(zip, msg);
+            pluginMessage_ = msg;
+            settings_.Save();
+            pluginSnapshot_ = plugins_.Snapshot();
+        }
+    }
+    if (ImGui::Button("Plugin-Ordner öffnen", ImVec2(fullW, 0))) {
+        ShellExecuteW(nullptr, L"open", plugins_.UserDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    ImGui::PushFont(fontSmall_);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(kMuted, "Plugins sind Programme mit vollem Zugriff auf deinen PC. Installiere nur Plugins aus Quellen, denen du vertraust.");
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+}
+
+void App::DrawPluginSettings() {
+    const PluginView* pl = nullptr;
+    for (const auto& p : pluginSnapshot_)
+        if (p.id == selectedPlugin_) pl = &p;
+    if (!pluginMessage_.empty()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(pluginMessageError_ ? kRed : kGreen, "%s", pluginMessage_.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Separator();
+    }
+    if (!pl) {
+        SectionTitle(fontSmall_, "PLUGIN");
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(kMuted, "Wähle links ein Plugin aus.");
+        ImGui::PopTextWrapPos();
+        return;
+    }
+    const PluginView& p = *pl;
+    const float fullW = ImGui::GetContentRegionAvail().x;
+
+    ImGui::PushFont(fontTitle_);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted(p.name.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+    ImGui::PushFont(fontSmall_);
+    std::string meta = "Version " + p.version;
+    if (!p.author.empty()) meta += "  ·  " + p.author;
+    meta += p.bundled ? "  ·  mitgeliefert" : "  ·  installiert";
+    ImGui::TextColored(kMuted, "%s", meta.c_str());
+    ImGui::PopFont();
+    if (!p.description.empty()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(p.description.c_str());
+        ImGui::PopTextWrapPos();
+    }
+
+    ImGui::Spacing();
+    bool on = p.enabled;
+    if (ToggleSwitch("##enable", &on, dpi_)) {
+        plugins_.SetEnabled(p.id, on);
+        settings_.Save();
+        pluginSnapshot_ = plugins_.Snapshot();
+        return;
+    }
+    ImGui::SameLine(0, 10 * dpi_);
+    ImGui::TextUnformatted(on ? "Aktiviert" : "Deaktiviert");
+
+    ImGui::PushTextWrapPos(0);
+    if (!p.error.empty()) {
+        Dot(kRed, 4 * dpi_);
+        ImGui::TextColored(kRed, "%s", p.error.c_str());
+    } else if (p.active) {
+        Dot(kGreen, 4 * dpi_);
+        ImGui::TextUnformatted(p.status.empty() ? "Läuft" : p.status.c_str());
+        ImGui::PushFont(fontSmall_);
+        if (p.avgMs > 0)
+            ImGui::TextColored(kMuted, "Rechenzeit: %.1f ms pro Bild", p.avgMs);
+        else
+            ImGui::TextColored(kMuted, "Wartet auf Videobild ...");
+        ImGui::PopFont();
+    }
+    ImGui::PopTextWrapPos();
+
+    if (!p.params.empty()) {
+        SectionTitle(fontSmall_, "EINSTELLUNGEN");
+        for (const auto& prm : p.params) {
+            ImGui::PushID(prm.id.c_str());
+            bool changed = false, commit = false;
+            float value = prm.value;
+            switch (prm.type) {
+                case LC_PARAM_BOOL: {
+                    bool b = value >= 0.5f;
+                    if (SmallCheckbox(prm.label.c_str(), &b)) {
+                        value = b ? 1.0f : 0.0f;
+                        changed = commit = true;
+                    }
+                    break;
+                }
+                case LC_PARAM_INT: {
+                    ImGui::TextUnformatted(prm.label.c_str());
+                    int iv = static_cast<int>(value + 0.5f);
+                    ImGui::SetNextItemWidth(fullW);
+                    if (ImGui::SliderInt("##v", &iv, static_cast<int>(prm.minValue), static_cast<int>(prm.maxValue),
+                                         prm.format.empty() ? "%d" : prm.format.c_str())) {
+                        value = static_cast<float>(iv);
+                        changed = true;
+                    }
+                    commit = ImGui::IsItemDeactivatedAfterEdit();
+                    break;
+                }
+                case LC_PARAM_CHOICE: {
+                    ImGui::TextUnformatted(prm.label.c_str());
+                    const int idx = static_cast<int>(value + 0.5f);
+                    const char* preview = idx >= 0 && idx < static_cast<int>(prm.choices.size()) ? prm.choices[idx].c_str() : "";
+                    ImGui::SetNextItemWidth(fullW);
+                    if (ImGui::BeginCombo("##v", preview)) {
+                        for (int c = 0; c < static_cast<int>(prm.choices.size()); ++c)
+                            if (ImGui::Selectable(prm.choices[c].c_str(), c == idx)) {
+                                value = static_cast<float>(c);
+                                changed = commit = true;
+                            }
+                        ImGui::EndCombo();
+                    }
+                    break;
+                }
+                case LC_PARAM_FILE: {
+                    ImGui::TextUnformatted(prm.label.c_str());
+                    const std::wstring wpath = Widen(prm.text);
+                    std::string shown = prm.text.empty() ? "Nichts ausgewählt" : Narrow(std::filesystem::path(wpath).filename().wstring());
+                    ImGui::PushFont(fontSmall_);
+                    ImGui::PushTextWrapPos(0);
+                    ImGui::TextColored(prm.text.empty() ? kMuted : kText, "%s", shown.c_str());
+                    ImGui::PopTextWrapPos();
+                    ImGui::PopFont();
+                    if (!prm.text.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", prm.text.c_str());
+                    std::wstring filterName = L"Dateien", filterSpec = L"*.*";
+                    if (!prm.format.empty()) {
+                        const std::wstring fmt = Widen(prm.format);
+                        const size_t bar = fmt.find(L'|');
+                        filterName = bar == std::wstring::npos ? fmt : fmt.substr(0, bar);
+                        filterSpec = bar == std::wstring::npos ? fmt : fmt.substr(bar + 1);
+                    }
+                    const float half = (fullW - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+                    if (ImGui::Button("Auswählen ...", ImVec2(prm.text.empty() ? fullW : half, 0))) {
+                        std::wstring chosen;
+                        if (PickFile(Widen(prm.label).c_str(), filterName, filterSpec, chosen)) {
+                            plugins_.SetText(p.id, prm.id, Narrow(chosen));
+                            settings_.Save();
+                            pluginSnapshot_ = plugins_.Snapshot();
+                        }
+                    }
+                    if (!prm.text.empty()) {
+                        ImGui::SameLine();
+                        if (ImGui::Button("Entfernen", ImVec2(half, 0))) {
+                            plugins_.SetText(p.id, prm.id, "");
+                            settings_.Save();
+                            pluginSnapshot_ = plugins_.Snapshot();
+                        }
+                    }
+                    break;
+                }
+                case LC_PARAM_LINK: {
+                    DrawLink(prm.label, prm.text);
+                    break;
+                }
+                default: {
+                    ImGui::TextUnformatted(prm.label.c_str());
+                    ImGui::SetNextItemWidth(fullW);
+                    if (ImGui::SliderFloat("##v", &value, prm.minValue, prm.maxValue,
+                                           prm.format.empty() ? "%.2f" : prm.format.c_str()))
+                        changed = true;
+                    commit = ImGui::IsItemDeactivatedAfterEdit();
+                    break;
+                }
+            }
+            if (!prm.description.empty()) HelpTooltip(prm.description.c_str());
+            if (changed) {
+                plugins_.SetParam(p.id, prm.id, value);
+                for (auto& sp : pluginSnapshot_)
+                    if (sp.id == p.id)
+                        for (auto& spp : sp.params)
+                            if (spp.id == prm.id) spp.value = value;
+            }
+            if (commit) settings_.Save();
+            ImGui::PopID();
+        }
+        ImGui::Spacing();
+        if (ImGui::Button("Standardwerte", ImVec2(fullW, 0))) {
+            plugins_.ResetParams(p.id);
+            settings_.Save();
+            pluginSnapshot_ = plugins_.Snapshot();
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    if (!p.bundled) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kRed);
+        if (ImGui::Button("Plugin deinstallieren", ImVec2(fullW, 0))) {
+            std::string msg;
+            pluginMessageError_ = !plugins_.Uninstall(p.id, msg);
+            pluginMessage_ = msg;
+            settings_.Save();
+            pluginSnapshot_ = plugins_.Snapshot();
+        }
+        ImGui::PopStyleColor();
+    }
+    if (ImGui::Button("Testbild speichern", ImVec2(fullW, 0))) {
+        plugins_.RequestCapture(plugins_.UserDir().parent_path() / L"testbilder");
+        pluginMessage_ = "Testbild wird beim nächsten Kamerabild gespeichert ...";
+        pluginMessageError_ = false;
+    }
+    HelpTooltip("Speichert das aktuelle Kamerabild einmal ohne und einmal mit Plugins, dazu die Einstellungen. Hilfreich zur Fehlersuche. Die Bilder bleiben auf deinem PC.");
+    if (ImGui::SmallButton("Testbilder-Ordner öffnen")) {
+        const auto dir = plugins_.UserDir().parent_path() / L"testbilder";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    if (ImGui::SmallButton("Ordner dieses Plugins öffnen"))
+        ShellExecuteW(nullptr, L"open", p.dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 }

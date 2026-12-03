@@ -1,0 +1,9 @@
+﻿{
+  "id": "wifi-camera",
+  "name": "WLAN-Kamera",
+  "version": "1.1.0",
+  "author": "Lenscord",
+  "description": "Nutzt die Kamera jedes Handys übers WLAN, ganz ohne Kabel und ohne App: QR-Code scannen, im Browser die Kamera starten, fertig. Das Handy erscheint unter Kamera in der Geräteliste. Etwas mehr Verzögerung als per USB.",
+  "library": "wifi_camera.dll",
+  "apiVersion": 2
+}
